@@ -259,8 +259,9 @@ func (w *Window) Statements(max int) (out []model.QuerySeen, total int) {
 // all and, until this, the part of it nothing reached.
 //
 // Statements are identified by what makes one distinct on a session: the
-// text, and the login, host and program that ran it. The last three are in
-// the key because SQL Server reuses session ids freely, so two unrelated
+// text, the database, and the login, host and program that ran it. A pooled
+// session changes database, and the same text costs each its own. The last
+// three are in the key because SQL Server reuses session ids freely, so two unrelated
 // logins can hold the same number inside one window, and folding them
 // together would invent a history that never happened. Showing them as
 // columns is what makes that visible on screen.
@@ -285,7 +286,7 @@ func (w *Window) SessionStatements(spid int64) []model.StatementSeen {
 			if r.Ref.SessionID != spid {
 				continue
 			}
-			key := r.Login + "\x00" + r.Host + "\x00" + r.Program + "\x00" + r.SQLText
+			key := r.Login + "\x00" + r.Host + "\x00" + r.Program + "\x00" + r.Database + "\x00" + r.SQLText
 			a := byKey[key]
 			if a == nil {
 				a = &acc{

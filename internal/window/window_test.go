@@ -313,3 +313,24 @@ func TestSessionStatementsKeepsDifferentLoginsApart(t *testing.T) {
 		t.Errorf("the two rows report logins %q and %q", got[0].Login, got[1].Login)
 	}
 }
+
+// TestSessionStatementsKeepsDatabasesApart. A pooled session changes database
+// and runs the same text in both; one row would charge the first database
+// with what the second one cost.
+func TestSessionStatementsKeepsDatabasesApart(t *testing.T) {
+	w := New(time.Hour, 10000)
+	at := time.Now()
+	for i, r := range []model.RequestSample{{Database: "CRM", CPUMs: 10}, {Database: "ERP", CPUMs: 900}} {
+		r.At = at.Add(time.Duration(i) * time.Second)
+		r.Ref.SessionID, r.Login, r.SQLText = 51, "app", "SELECT * FROM dbo.T"
+		w.Append(r.At, []model.RequestSample{r})
+	}
+
+	cpu := map[string]int64{}
+	for _, s := range w.SessionStatements(51) {
+		cpu[s.Database] = s.MaxCPUMs
+	}
+	if len(cpu) != 2 || cpu["CRM"] != 10 || cpu["ERP"] != 900 {
+		t.Errorf("CPU by database is %v, want CRM 10 and ERP 900", cpu)
+	}
+}
