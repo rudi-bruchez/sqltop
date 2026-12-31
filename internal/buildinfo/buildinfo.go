@@ -19,7 +19,7 @@ import "runtime/debug"
 // string yet, 0.7 the queries view, which is what the whole server has been
 // running rather than what one session is running now. The CHANGELOG is the
 // authority on what each one covers.
-const Version = "0.7.0"
+const Version = "0.7.1"
 
 // Revision returns the commit this binary was built from, and whether the
 // tree was dirty. Both are empty and false when the build carried no VCS

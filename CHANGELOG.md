@@ -4,7 +4,12 @@ Versioning follows `docs/SPECS.md` section 11: zero-major while the shape can
 still change, and the tag is cut when the milestone works rather than when the
 constant changes.
 
-## Unreleased
+## 0.7.1, 31 December 2026
+
+This release makes a session capture say what it holds. A capture could lose
+its last statements, keep one that belonged to somebody else, or leave a short
+file behind without a word. Traces written by an earlier version may have any
+of these, and nothing in them shows it.
 
 - A capture keeps the statements that ran just before it ended. Stopping used
   to drop the event session without a last read, which lost up to two seconds
