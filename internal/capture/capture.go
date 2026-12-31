@@ -26,6 +26,10 @@ const recentKept = 500
 // Thirty is a minute at the default interval.
 const lostAfter = 30
 
+// lastReadTimeout bounds the read made on stopping: the user is waiting for
+// the key to answer, or for the program to exit.
+const lastReadTimeout = 5 * time.Second
+
 // Manager runs at most one capture at a time. The version and the instance
 // are held because the file's header record names both and nothing below
 // this package knows them.
@@ -43,10 +47,13 @@ type Manager struct {
 	// otherwise leave a capture running with nothing holding it.
 	toggling sync.Mutex
 
-	mu   sync.Mutex
-	run  *run
-	st   model.CaptureState
-	rows []model.CapturedStatement
+	mu  sync.Mutex
+	run *run
+	// shown is the capture st and rows describe. It outlives run, because a
+	// stopping capture still has one read to add to them.
+	shown *run
+	st    model.CaptureState
+	rows  []model.CapturedStatement
 }
 
 // run is one capture. Everything but reason belongs to the drain goroutine;
@@ -64,6 +71,7 @@ type run struct {
 	missed     int64
 	dropped    int64
 	unknown    bool
+	writeErr   error
 
 	reason model.StopReason
 }
@@ -151,7 +159,7 @@ func (m *Manager) start(ctx context.Context, spid int64) error {
 	r.cancel = cancel
 
 	m.mu.Lock()
-	m.run = r
+	m.run, m.shown = r, r
 	m.rows = nil
 	m.st = model.CaptureState{Active: true, SessionID: spid, StartedAt: h.Started, File: path}
 	interval, limit := m.interval, m.cap
@@ -240,6 +248,7 @@ func (m *Manager) drain(ctx context.Context, r *run, interval, limit time.Durati
 	for {
 		select {
 		case <-ctx.Done():
+			m.lastRead(r)
 			m.finish(r)
 			return
 		case <-t.C:
@@ -261,16 +270,7 @@ func (m *Manager) tick(ctx context.Context, r *run, limit time.Duration, fails *
 	if time.Since(r.handle.Started) >= limit {
 		return model.StopByTimeCap, true
 	}
-	if login, ok, err := m.src.WatchedSession(ctx, r.handle.SessionID); err == nil {
-		if !ok {
-			return model.StopBySessionGone, true
-		}
-		if !login.Equal(r.login) {
-			return model.StopBySessionReused, true
-		}
-	}
-
-	rows, prog, err := m.src.PollCapture(ctx, r.handle, r.mark)
+	reason, err := m.read(ctx, r)
 	if err != nil {
 		*fails++
 		if *fails >= lostAfter {
@@ -279,7 +279,35 @@ func (m *Manager) tick(ctx context.Context, r *run, limit time.Duration, fails *
 		return model.StopNotStopped, false
 	}
 	*fails = 0
+	return reason, reason != model.StopNotStopped
+}
 
+// read takes what the buffer holds past the mark. Whose session it is gets
+// checked after the poll: checked before, a session handed over between the
+// two calls would put the next owner's statements in this trace. An error
+// from either call leaves the mark alone, so the next read sees it all again.
+func (m *Manager) read(ctx context.Context, r *run) (model.StopReason, error) {
+	rows, prog, err := m.src.PollCapture(ctx, r.handle, r.mark)
+	if err != nil {
+		return model.StopNotStopped, err
+	}
+	login, ok, err := m.src.WatchedSession(ctx, r.handle.SessionID)
+	if err != nil {
+		return model.StopNotStopped, err
+	}
+	if ok && !login.Equal(r.login) {
+		// Nothing separates the two owners in what was just read.
+		r.unknown = r.unknown || len(rows) > 0
+		return model.StopBySessionReused, nil
+	}
+	m.record(r, rows, prog)
+	if !ok {
+		return model.StopBySessionGone, nil
+	}
+	return model.StopNotStopped, nil
+}
+
+func (m *Manager) record(r *run, rows []model.CapturedStatement, prog model.CaptureProgress) {
 	// Seen, never Total: on a truncated read Total steps over the tail the
 	// document could not carry, and nothing comes back for it.
 	r.mark = prog.Seen
@@ -298,22 +326,52 @@ func (m *Manager) tick(ctx context.Context, r *run, limit time.Duration, fails *
 	r.missed += prog.Missed
 	r.dropped = prog.Dropped
 	r.unknown = r.unknown || prog.Truncated
+	m.publish(r, rows)
+}
 
+// publish shows what the capture has gathered, and only while it is still the
+// one on screen: a drain finishing beside a capture that has already started
+// must not write into it.
+func (m *Manager) publish(r *run, rows []model.CapturedStatement) {
 	m.mu.Lock()
-	// Only while this is still the running capture: a drain finishing
-	// beside a capture that has already started must not write into it.
-	if m.run == r {
-		m.rows = append(m.rows, rows...)
-		if len(m.rows) > recentKept {
-			m.rows = append([]model.CapturedStatement(nil), m.rows[len(m.rows)-recentKept:]...)
-		}
-		m.st.Statements = r.statements
-		m.st.Missed = r.missed
-		m.st.Dropped = r.dropped
-		m.st.Unknown = r.unknown
+	defer m.mu.Unlock()
+	if m.shown != r {
+		return
 	}
+	m.rows = append(m.rows, rows...)
+	if len(m.rows) > recentKept {
+		m.rows = append([]model.CapturedStatement(nil), m.rows[len(m.rows)-recentKept:]...)
+	}
+	m.st.Statements = r.statements
+	m.st.Missed = r.missed
+	m.st.Dropped = r.dropped
+	m.st.Unknown = r.unknown
+	if r.writeErr != nil {
+		m.st.WriteError = r.writeErr.Error()
+	}
+}
+
+// lastRead collects what arrived since the last poll, which the DROP that
+// follows would destroy. The event session is still running, and reading its
+// target makes the server deliver what it had not dispatched yet.
+func (m *Manager) lastRead(r *run) {
+	m.mu.Lock()
+	reason := r.reason
 	m.mu.Unlock()
-	return model.StopNotStopped, false
+
+	switch reason {
+	case model.StopBySessionGone, model.StopBySessionReused:
+		return // the read that found this out was the last one
+	case model.StopByServerLost:
+		r.unknown = true
+		return
+	}
+	// Not the drain's context, which is what was just cancelled.
+	ctx, cancel := context.WithTimeout(context.Background(), lastReadTimeout)
+	defer cancel()
+	if _, err := m.read(ctx, r); err != nil {
+		r.unknown = true
+	}
 }
 
 func (m *Manager) finish(r *run) {
@@ -330,7 +388,10 @@ func (m *Manager) finish(r *run) {
 		Dropped:    r.dropped,
 		Unknown:    r.unknown,
 	})
-	r.file.Close()
+	if err := r.file.Close(); err != nil && r.writeErr == nil {
+		r.writeErr = err
+	}
+	m.publish(r, nil)
 }
 
 // The record field, not kind: the statement already spends kind on batch
@@ -376,8 +437,11 @@ type endRecord struct {
 
 // write keeps going after a write error: the trace is a by-product, and
 // losing the capture over a full disk would cost the user the session too.
+// The first error is kept, so the state can say the file is not whole.
 func (r *run) write(v any) {
-	_ = r.enc.Encode(v)
+	if err := r.enc.Encode(v); err != nil && r.writeErr == nil {
+		r.writeErr = err
+	}
 }
 
 // runningName is the source's name for the capture this manager is running,

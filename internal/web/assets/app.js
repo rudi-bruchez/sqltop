@@ -1248,28 +1248,34 @@ const DETAIL_SOURCE = {
     // With it true the poller would append an rqid the endpoint ignores,
     // documenting a requirement that does not exist.
     needsRequest: false,
-    heading: (_spid, rows, j) => captureHead(j.state, rows.length),
+    heading: (_spid, _rows, j) => captureHead(j.state),
   },
 };
 
+// capture-head: begin
 // An empty table with no explanation reads as a broken feature, so this
 // states the situation in one line whatever the situation is.
-function captureHead(st, n) {
+function captureHead(st) {
   if (!st) return "capture";
   if (!st.available) return "capture unavailable: " + (st.why || "not supported here");
+  // Not the rows on screen, which are only the most recent.
+  const n = st.statements;
+  let losses = "";
+  // Different losses, never collapsed into one number.
+  if (st.missed) losses += ", " + st.missed + " missed between reads";
+  if (st.unknown) losses += ", and an uncounted gap";
+  if (st.dropped) losses += ", " + st.dropped + " dropped by the server";
+  if (st.write_error) losses += ", the file is incomplete: " + st.write_error;
   if (!st.active) {
     return st.stopped
-      ? "capture ended, " + st.stopped + ", " + n + " statement" + (n === 1 ? "" : "s")
+      ? "capture ended, " + st.stopped + ", " + n + " statement" + (n === 1 ? "" : "s") + losses
       : "press c on a row to capture that session's statements";
   }
   const secs = (Date.now() - Date.parse(st.started_at)) / 1000;
   let head = "capturing spid " + st.session_id + " for " + fDur(secs)
     + ", " + n + " statement" + (n === 1 ? "" : "s");
   if (n === 0) head += " so far; the session is idle";
-  // Two different losses, never collapsed into one number.
-  if (st.missed) head += ", " + st.missed + " missed between reads";
-  if (st.unknown) head += ", and an uncounted gap";
-  if (st.dropped) head += ", " + st.dropped + " dropped by the server";
+  head += losses;
   // Not filtered by session id: two people capturing one session is the
   // case this line exists for, and the server has already excluded our own.
   const others = st.others || [];
@@ -1278,6 +1284,7 @@ function captureHead(st, n) {
   }
   return head;
 }
+// capture-head: end
 
 let detailTimer = 0;
 // force has the same meaning as it does on pollView: opening the panel or

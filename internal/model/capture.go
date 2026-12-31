@@ -104,16 +104,19 @@ func (r StopReason) String() string {
 
 // CaptureState is the whole of what the panel needs, in one value.
 type CaptureState struct {
-	Available  bool          `json:"available"`
-	Why        string        `json:"why,omitempty"`
-	Active     bool          `json:"active"`
-	SessionID  int64         `json:"session_id"`
-	StartedAt  time.Time     `json:"started_at"`
-	Stopped    string        `json:"stopped"`
-	Statements int           `json:"statements"`
-	Missed     int64         `json:"missed"`
-	Dropped    int64         `json:"dropped"`
-	Unknown    bool          `json:"unknown"`
-	File       string        `json:"file,omitempty"`
+	Available  bool      `json:"available"`
+	Why        string    `json:"why,omitempty"`
+	Active     bool      `json:"active"`
+	SessionID  int64     `json:"session_id"`
+	StartedAt  time.Time `json:"started_at"`
+	Stopped    string    `json:"stopped"`
+	Statements int       `json:"statements"`
+	Missed     int64     `json:"missed"`
+	Dropped    int64     `json:"dropped"`
+	Unknown    bool      `json:"unknown"`
+	File       string    `json:"file,omitempty"`
+	// WriteError is the first failure to write File. The capture goes on
+	// without it, so this is what says the file is not the whole of it.
+	WriteError string        `json:"write_error,omitempty"`
 	Others     []CaptureNote `json:"others"`
 }

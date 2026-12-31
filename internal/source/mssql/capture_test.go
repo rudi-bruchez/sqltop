@@ -591,3 +591,42 @@ func TestTheGoSideGuardRefusesAForeignName(t *testing.T) {
 		t.Fatal("the sweep dropped a session outside this tool's prefix")
 	}
 }
+
+func TestOneReadSeesTheStatementThatJustEnded(t *testing.T) {
+	// The read a manager makes on stopping does not wait out
+	// MAX_DISPATCH_LATENCY. It need not: reading sys.dm_xe_session_targets
+	// makes the server deliver what it was still holding.
+	s := open(t)
+	s.captureAllowed = true
+	ctx := context.Background()
+	watched, err := captureDB(t).Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watched.Close()
+	var spid int64
+	if err := watched.QueryRowContext(ctx, "SELECT @@SPID").Scan(&spid); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.StartCapture(ctx, spid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.StopCapture(ctx, h)
+
+	var mark int64
+	for i := range 20 {
+		probe := fmt.Sprintf("sqltop_last_%d", i)
+		if _, err := watched.ExecContext(ctx, "SELECT '"+probe+"'"); err != nil {
+			t.Fatal(err)
+		}
+		got, prog, err := s.PollCapture(ctx, h, mark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || !strings.Contains(got[0].Text, probe) {
+			t.Fatalf("read %d returned %+v, want the statement that had just ended", i, got)
+		}
+		mark = prog.Seen
+	}
+}

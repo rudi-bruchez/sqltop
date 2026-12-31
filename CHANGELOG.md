@@ -4,6 +4,22 @@ Versioning follows `docs/SPECS.md` section 11: zero-major while the shape can
 still change, and the tag is cut when the milestone works rather than when the
 constant changes.
 
+## Unreleased
+
+- A capture keeps the statements that ran just before it ended. Stopping used
+  to drop the event session without a last read, which lost up to two seconds
+  of work, and always the last statements of a session that disconnected.
+- A capture no longer records a statement before checking whose session it
+  read. A failed check used to let one through, and a session handed over by
+  the pool at that moment put its next owner's statement in the file.
+- A trace file that could not be written whole says so, in the panel, instead
+  of leaving a short file behind a count that kept rising.
+- The capture panel counts what was captured, not the 500 rows it keeps.
+- The history of a session keeps databases apart. The same text run in two
+  databases was one row, under the first name and with the highest cost.
+- sqltop exits with the error when its web server fails, instead of staying up
+  with nothing listening.
+
 ## 0.7.0, 8 October 2026
 
 This release adds the queries view, specified since the start and never built:
