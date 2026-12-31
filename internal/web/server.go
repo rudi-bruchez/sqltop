@@ -546,6 +546,8 @@ func (s *Server) clientLeft() {
 // rather than up to shutdownGrace later: a Ctrl-C with a browser tab open
 // no longer has to wait out the grace period at all.
 func (s *Server) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -560,7 +562,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 
 	err := srv.Serve(s.listener)
-	<-done // Serve has returned; wait for the watcher goroutine above to finish too, so Serve never returns while a goroutine it started is still running.
+	cancel() // a listener that failed on its own leaves the watcher above waiting
+	<-done   // Serve has returned; wait for the watcher goroutine above to finish too, so Serve never returns while a goroutine it started is still running.
 
 	// An event session outliving the process is the residue this whole
 	// design is arranged around not producing, and leaving the one ending we

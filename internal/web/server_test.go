@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -591,5 +592,32 @@ func TestNewServerOnServesOnTheListenersAddressAndToken(t *testing.T) {
 	s.Handler().ServeHTTP(rec, loopbackRequest(http.MethodGet, "/api/status?t=other"))
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("status with another token = %d, want 401", rec.Code)
+	}
+}
+
+// brokenListener fails for good on its first Accept.
+type brokenListener struct{ net.Listener }
+
+func (brokenListener) Accept() (net.Conn, error) { return nil, errors.New("accept is broken") }
+
+func TestServeReturnsWhenTheListenerFails(t *testing.T) {
+	s, f := newCapturingTestServer(t)
+	startCapture(t, s, "51")
+	s.listener = brokenListener{s.listener}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "accept is broken") {
+			t.Errorf("Serve returned %v, want the listener's error", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the listener failed and Serve is still waiting to be cancelled")
+	}
+	if got := f.Stopped(); len(got) != 1 {
+		t.Errorf("%d event sessions dropped, want the one that was running", len(got))
 	}
 }
